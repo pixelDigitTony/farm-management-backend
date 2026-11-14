@@ -1,5 +1,6 @@
 import * as v from "valibot";
 import { availabilityScheduleSchema } from "../lib/product-availability.js";
+import { checkoutText, digitalMethods, paymentSubmissionInput } from "./order-checkout.js";
 
 const requiredText = (maximum: number) =>
   v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(maximum));
@@ -7,7 +8,11 @@ const optionalText = (maximum: number) =>
   v.optional(v.pipe(v.string(), v.trim(), v.maxLength(maximum)), "");
 const nonNegativeNumber = v.pipe(v.number(), v.finite(), v.minValue(0));
 const optionalEmail = v.optional(
-  v.union([v.literal(""), v.pipe(v.string(), v.trim(), v.email(), v.maxLength(160))]),
+  v.pipe(
+    v.string(),
+    v.trim(),
+    v.union([v.literal(""), v.pipe(v.string(), v.email(), v.maxLength(160))]),
+  ),
   "",
 );
 const availableQuantity = v.optional(
@@ -83,38 +88,57 @@ const orderLineSchema = v.object({
   expectedUnitPrice: v.optional(nonNegativeNumber),
 });
 
+const checkoutFields = {
+  idempotencyKey: v.pipe(
+    v.string(),
+    v.trim(),
+    v.minLength(16),
+    v.maxLength(100),
+    v.regex(/^[A-Za-z0-9_-]+$/),
+  ),
+  fulfillmentMethod: v.picklist(["PICKUP", "DELIVERY"]),
+  deliveryAddress: optionalText(500),
+  items: v.pipe(v.array(orderLineSchema), v.minLength(1), v.maxLength(30)),
+  expectedTotal: v.optional(nonNegativeNumber),
+};
+const hasDeliveryAddress = (order: { fulfillmentMethod: string; deliveryAddress: string }) =>
+  order.fulfillmentMethod !== "DELIVERY" || order.deliveryAddress.length >= 5;
+
+export const checkoutPrepareSchema = v.pipe(
+  v.object(checkoutFields),
+  v.forward(
+    v.check((order) => hasDeliveryAddress(order), "Enter the delivery address"),
+    ["deliveryAddress"],
+  ),
+);
+
 export const publicOrderSchema = v.pipe(
   v.object({
-    idempotencyKey: v.pipe(
-      v.string(),
-      v.trim(),
-      v.minLength(16),
-      v.maxLength(100),
-      v.regex(/^[A-Za-z0-9_-]+$/),
-    ),
+    ...checkoutFields,
     customer: v.object({
-      name: requiredText(120),
+      firstName: checkoutText(100),
+      lastName: checkoutText(100),
+      middleName: v.optional(checkoutText(100, false)),
+      suffix: v.optional(checkoutText(30, false)),
       phone: requiredText(40),
       email: optionalEmail,
     }),
-    fulfillmentMethod: v.picklist(["PICKUP", "DELIVERY"]),
-    deliveryAddress: optionalText(500),
-    paymentMethod: v.picklist(["PAY_ON_PICKUP", "CASH_ON_DELIVERY"]),
-    items: v.pipe(v.array(orderLineSchema), v.minLength(1), v.maxLength(30)),
+    paymentMethod: v.picklist(["PAY_ON_PICKUP", "CASH_ON_DELIVERY", ...digitalMethods]),
+    expectedPolicyRevision: v.optional(v.pipe(v.number(), v.integer(), v.minValue(0))),
+    paymentSubmission: v.optional(paymentSubmissionInput),
     customerNotes: optionalText(1_000),
-    expectedTotal: v.optional(nonNegativeNumber),
     analyticsSessionId: v.optional(v.pipe(v.string(), v.regex(/^[A-Za-z0-9_-]{16,100}$/))),
   }),
-  v.check(
-    (order) => order.fulfillmentMethod !== "DELIVERY" || order.deliveryAddress.length >= 5,
-    "Enter the delivery address",
+  v.forward(
+    v.check((order) => hasDeliveryAddress(order), "Enter the delivery address"),
+    ["deliveryAddress"],
   ),
   v.check(
-    (order) => order.fulfillmentMethod === "DELIVERY" || order.paymentMethod === "PAY_ON_PICKUP",
+    (order) => order.paymentMethod !== "CASH_ON_DELIVERY" || order.fulfillmentMethod === "DELIVERY",
     "Pickup orders must be paid on pickup",
   ),
   v.check(
-    (order) => order.fulfillmentMethod === "PICKUP" || order.paymentMethod === "CASH_ON_DELIVERY",
+    (order) => order.paymentMethod !== "PAY_ON_PICKUP" || order.fulfillmentMethod === "PICKUP",
     "Delivery orders must use cash on delivery",
   ),
 );
@@ -127,3 +151,4 @@ export const orderStatusSchema = v.object({
 
 export type CatalogProductInput = v.InferOutput<typeof catalogProductSchema>;
 export type PublicOrderInput = v.InferOutput<typeof publicOrderSchema>;
+export type CheckoutPrepareInput = v.InferOutput<typeof checkoutPrepareSchema>;

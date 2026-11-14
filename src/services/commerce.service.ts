@@ -11,13 +11,24 @@ import { alwaysAvailable, availabilityInfo, effectiveActive } from "../lib/produ
 import { inTransaction } from "../lib/transaction.js";
 import { LandingVisit } from "../models/analytics.models.js";
 import { Business, CatalogProduct, CustomerOrder, LandingPage, MenuItem } from "../models/index.js";
-import type { CatalogProductInput, PublicOrderInput } from "../validation/commerce.js";
+import type {
+  CatalogProductInput,
+  CheckoutPrepareInput,
+  PublicOrderInput,
+} from "../validation/commerce.js";
 import {
   defaultLandingPageCommerceSettings,
   landingPageCommerceSettingsSchema,
 } from "../validation/landing-page.js";
 import { catalogCategories, resolveCategory } from "./catalog-category.service.js";
 import { enabledDiscounts, priceCatalogProducts } from "./catalog-discount.service.js";
+import {
+  assertPolicyRevision,
+  checkoutHash,
+  checkoutPolicy,
+  issueProofCapability,
+  linkPaymentSubmission,
+} from "./order-checkout.service.js";
 
 export type CatalogItemReference = { sourceType: "MENU_ITEM" | "PRODUCT"; sourceId: string };
 
@@ -222,14 +233,14 @@ export function filterPublishedCatalogItems<
   );
 }
 
-async function publishedOrderingContext(slug: string, now: Date) {
-  const page = await LandingPage.findOne({
-    slug: slug.toLowerCase(),
-    isPublished: true,
-    publishedSnapshot: { $ne: null },
-    isArchived: { $ne: true },
-  }).lean();
-  if (!page || !resolveLandingAccess(page, now).isAccessible)
+async function checkoutPage(slug: string) {
+  const page = await LandingPage.findOne({ slug: slug.toLowerCase() }).lean();
+  if (!page) throw new HttpError(404, "This page is currently unavailable");
+  return page;
+}
+
+async function publishedOrderingContext(page: Awaited<ReturnType<typeof checkoutPage>>, now: Date) {
+  if (!resolveLandingAccess(page, now).isAccessible)
     throw new HttpError(404, "This page is currently unavailable");
   const business = await Business.exists({ _id: page.businessId, isArchived: { $ne: true } });
   if (!business) throw new HttpError(404, "Published page was not found");
@@ -238,13 +249,9 @@ async function publishedOrderingContext(slug: string, now: Date) {
     landingPageCommerceSettingsSchema,
     snapshot.commerce ?? defaultLandingPageCommerceSettings,
   );
-  const items = await getPublishedCatalogItems(page.businessId, snapshot, now);
-  return {
-    page,
-    commerce,
-    snapshot,
-    allowedReferences: items.map(({ sourceType, sourceId }) => ({ sourceType, sourceId })),
-  };
+  if (!commerce.orderingEnabled || (snapshot.schemaVersion === 2 && snapshot.goal !== "SHOP"))
+    throw new HttpError(409, "Online ordering is currently disabled");
+  return { page, commerce, snapshot };
 }
 
 function normalizedLines(lines: PublicOrderInput["items"]) {
@@ -263,24 +270,19 @@ function firstMedia(item: any) {
   return item.mediaUrls?.[0] ?? item.googleDriveUrls?.[0] ?? item.googleDriveUrl ?? "";
 }
 
-export async function createPublicOrder(slug: string, input: PublicOrderInput) {
-  const eligibilityTime = new Date();
-  const { page, commerce, snapshot, allowedReferences } = await publishedOrderingContext(
-    slug,
-    eligibilityTime,
-  );
-  const existing = await CustomerOrder.findOne({
-    businessId: page.businessId,
-    landingPageId: page._id,
-    idempotencyKey: input.idempotencyKey,
-  });
-  if (existing) return { order: existing, created: false };
-  if (!commerce.orderingEnabled) throw new HttpError(409, "Online ordering is currently disabled");
+async function calculateCheckout(
+  { page, commerce, snapshot }: Awaited<ReturnType<typeof publishedOrderingContext>>,
+  input: CheckoutPrepareInput,
+  eligibilityTime: Date,
+) {
   if (!commerce.fulfillmentMethods.includes(input.fulfillmentMethod))
     throw new HttpError(422, "Select an available fulfillment method");
-  if (!commerce.paymentMethods.includes(input.paymentMethod))
-    throw new HttpError(422, "Select an available payment method");
 
+  const allowedReferences = await getPublishedCatalogItems(
+    page.businessId,
+    snapshot,
+    eligibilityTime,
+  );
   const allowed = new Set(allowedReferences.map(catalogItemKey));
   const lines = normalizedLines(input.items);
   for (const line of lines) {
@@ -442,6 +444,91 @@ export async function createPublicOrder(slug: string, input: PublicOrderInput) {
   }
   if (subtotal.lessThan(commerce.minimumOrder))
     throw new HttpError(422, `Minimum order is ${moneyString(decimal(commerce.minimumOrder))}`);
+  return {
+    items: orderItems,
+    subtotal: moneyString(subtotal),
+    deliveryFee: moneyString(deliveryFee),
+    total: moneyString(total),
+  };
+}
+
+export async function paymentUploadContext(slug: string) {
+  const { page } = await publishedOrderingContext(await checkoutPage(slug), new Date());
+  return { page, policy: await checkoutPolicy(page.businessId, true) };
+}
+
+export async function preparePublicCheckout(slug: string, input: CheckoutPrepareInput) {
+  const now = new Date();
+  const context = await publishedOrderingContext(await checkoutPage(slug), now);
+  const { subtotal, deliveryFee, total } = await calculateCheckout(context, input, now);
+  const policy = await checkoutPolicy(context.page.businessId, true);
+  return {
+    subtotal,
+    deliveryFee,
+    total,
+    policy,
+    capability: policy.requirePaymentProof
+      ? issueProofCapability(context.page, input.idempotencyKey, policy.revision)
+      : null,
+  };
+}
+
+export async function createPublicOrder(slug: string, input: PublicOrderInput) {
+  const eligibilityTime = new Date();
+  const page = await checkoutPage(slug);
+  const { capability: _capability, ...evidence } = input.paymentSubmission ?? {};
+  const requestFingerprint = checkoutHash({
+    ...input,
+    analyticsSessionId: undefined,
+    expectedPolicyRevision: undefined,
+    paymentSubmission: input.paymentSubmission ? evidence : undefined,
+  });
+  const scope = { businessId: page.businessId, idempotencyKey: input.idempotencyKey };
+  async function existingOrder() {
+    const existing = await CustomerOrder.findOne(scope).select("+requestFingerprint");
+    if (!existing) return null;
+    if (
+      String(existing.landingPageId) !== String(page._id) ||
+      (existing.requestFingerprint && existing.requestFingerprint !== requestFingerprint)
+    )
+      throw new HttpError(
+        409,
+        "This order request has already been used.",
+        undefined,
+        "IDEMPOTENCY_CONFLICT",
+      );
+    return { order: existing, created: false };
+  }
+  const existing = await existingOrder();
+  if (existing) return existing;
+  const context = await publishedOrderingContext(page, eligibilityTime);
+  const policy = await checkoutPolicy(page.businessId, true);
+  assertPolicyRevision(input.expectedPolicyRevision, policy);
+  if (policy.requireCustomerEmail && !input.customer.email)
+    throw new HttpError(
+      422,
+      "Enter your email address before placing this order.",
+      undefined,
+      "CUSTOMER_EMAIL_REQUIRED",
+    );
+  if (policy.requirePaymentProof) {
+    if (
+      !policy.methods.some((method) => method.method === input.paymentMethod) ||
+      !input.paymentSubmission
+    )
+      throw new HttpError(
+        422,
+        "Select a payment method, enter its details, and upload a screenshot.",
+        undefined,
+        "PAYMENT_PROOF_REQUIRED",
+      );
+  } else if (
+    input.paymentSubmission ||
+    !context.commerce.paymentMethods.some((method) => method === input.paymentMethod)
+  ) {
+    throw new HttpError(422, "Select an available payment method");
+  }
+  const totals = await calculateCheckout(context, input, eligibilityTime);
   try {
     const visit = input.analyticsSessionId
       ? await LandingVisit.findOne({
@@ -451,41 +538,52 @@ export async function createPublicOrder(slug: string, input: PublicOrderInput) {
           lastSeenAt: { $gte: new Date(Date.now() - 1800000) },
         }).lean()
       : null;
-    const order = await CustomerOrder.create({
+    const { firstName, middleName, lastName, suffix } = input.customer;
+    const orderData = {
       businessId: page.businessId,
       landingPageId: page._id,
       orderNumber: `WEB-${Date.now()}-${Math.floor(Math.random() * 10_000)}`,
       idempotencyKey: input.idempotencyKey,
+      requestFingerprint,
       sourceSlugSnapshot: page.slug,
       analyticsSessionId: visit?.sessionId ?? null,
       emailNotificationPending: env.ORDER_EMAIL_INBOX_ENABLED === "true",
-      customer: input.customer,
+      customer: {
+        ...input.customer,
+        name: [firstName, middleName, lastName, suffix].filter(Boolean).join(" "),
+      },
       fulfillmentMethod: input.fulfillmentMethod,
       deliveryAddress: input.deliveryAddress,
       paymentMethod: input.paymentMethod,
-      items: orderItems,
-      subtotal: moneyString(subtotal),
-      deliveryFee: moneyString(deliveryFee),
-      total: moneyString(total),
+      ...totals,
       customerNotes: input.customerNotes,
       status: "PENDING",
       statusHistory: [{ status: "PENDING", changedAt: new Date(), note: "Order submitted" }],
-    });
+    };
+    if (policy.requirePaymentProof) {
+      return await inTransaction(async () => {
+        const previous = await existingOrder();
+        if (previous) return previous;
+        assertPolicyRevision(policy.revision, await checkoutPolicy(page.businessId, true));
+        const _id = new mongoose.Types.ObjectId();
+        const paymentSubmission = await linkPaymentSubmission(
+          page,
+          policy,
+          input,
+          totals.total,
+          _id,
+        );
+        const order = await CustomerOrder.create({ ...orderData, _id, paymentSubmission });
+        return { order, created: true };
+      });
+    }
+    assertPolicyRevision(policy.revision, await checkoutPolicy(page.businessId, true));
+    const order = await CustomerOrder.create(orderData);
     return { order, created: true };
   } catch (error: any) {
     if (error?.code === 11000) {
-      const duplicate = await CustomerOrder.findOne({
-        businessId: page.businessId,
-        idempotencyKey: input.idempotencyKey,
-      });
-      if (duplicate && String(duplicate.landingPageId) !== String(page._id))
-        throw new HttpError(
-          409,
-          "This order request belongs to another page",
-          undefined,
-          "IDEMPOTENCY_CONFLICT",
-        );
-      if (duplicate) return { order: duplicate, created: false };
+      const duplicate = await existingOrder();
+      if (duplicate) return duplicate;
     }
     throw error;
   }

@@ -39,7 +39,7 @@ function clothingProduct() {
 function pickupOrder() {
   return {
     idempotencyKey: "checkout_request_123456789",
-    customer: { name: "Customer", phone: "+639171234567", email: "" },
+    customer: { firstName: "Test", lastName: "Customer", phone: "+639171234567", email: "" },
     fulfillmentMethod: "PICKUP" as const,
     deliveryAddress: "",
     paymentMethod: "PAY_ON_PICKUP" as const,
@@ -100,6 +100,31 @@ describe("commerce validation", () => {
         deliveryAddress: "Davao City",
       }).deliveryAddress,
     ).toBe("Davao City");
+  });
+
+  it("requires separate trimmed names and accepts digital payment with either fulfillment option", () => {
+    const order = pickupOrder();
+    expect(() =>
+      parse(publicOrderSchema, { ...order, customer: { name: "Ada Reyes", phone: "1" } }),
+    ).toThrow();
+    expect(() =>
+      parse(publicOrderSchema, { ...order, customer: { ...order.customer, lastName: "  " } }),
+    ).toThrow();
+    expect(
+      parse(publicOrderSchema, {
+        ...order,
+        paymentMethod: "GCASH",
+        customer: { firstName: " María José ", lastName: "D’Abril-Santos", phone: "1" },
+      }).customer,
+    ).toMatchObject({ firstName: "María José", lastName: "D’Abril-Santos" });
+    expect(
+      parse(publicOrderSchema, {
+        ...order,
+        paymentMethod: "BANK_TRANSFER",
+        fulfillmentMethod: "DELIVERY",
+        deliveryAddress: "Farm road",
+      }).paymentMethod,
+    ).toBe("BANK_TRANSFER");
   });
 
   it("detects automatic menu and catalog visibility", () => {

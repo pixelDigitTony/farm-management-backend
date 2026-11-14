@@ -38,6 +38,7 @@ import {
 } from "../services/landing-presets.js";
 import { assertPublishReady } from "../services/landing-publish-readiness.js";
 import { assertLandingCatalogReferences } from "../services/landing-references.js";
+import { checkoutPolicy } from "../services/order-checkout.service.js";
 import {
   defaultLandingPageCommerceSettings,
   type LandingPageVariantInput,
@@ -106,7 +107,7 @@ async function builderPayload(businessId: mongoose.Types.ObjectId, request: Requ
     if (request.params.pageId || !(error instanceof HttpError) || error.status !== 404) throw error;
   }
   if (page) await catalogCategories(businessId);
-  const [variants, menuItems, catalogItems] = await Promise.all([
+  const [variants, menuItems, catalogItems, policy] = await Promise.all([
     page
       ? LandingPageVariant.find({ businessId, landingPageId: page._id })
           .sort({ createdAt: 1 })
@@ -114,6 +115,7 @@ async function builderPayload(businessId: mongoose.Types.ObjectId, request: Requ
       : [],
     getLandingMenuItems(businessId),
     getBuilderCatalogItems(businessId),
+    checkoutPolicy(businessId, true),
   ]);
   const normalizedVariants = variants.map((variant) => serializedVariant(variant));
   return {
@@ -129,6 +131,11 @@ async function builderPayload(businessId: mongoose.Types.ObjectId, request: Requ
     variants: normalizedVariants,
     menuItems,
     catalogItems,
+    checkoutPolicy: {
+      requirePaymentProof: policy.requirePaymentProof,
+      requireCustomerEmail: policy.requireCustomerEmail,
+      methods: policy.methods.map(({ method }) => method),
+    },
     capabilities: {
       schemaVersions: [1, 2],
       templates: process.env.LANDING_V2_TEMPLATES !== "false",
@@ -710,6 +717,10 @@ landingPagePublicRouter.get(
       seoDescription: snapshot.seoDescription,
       publishedAt: page.publishedAt,
       analyticsEnabled: env.LANDING_ANALYTICS_ENABLED === "true",
+      checkoutPolicy: await checkoutPolicy(
+        page.businessId,
+        commerce.orderingEnabled && (snapshot.schemaVersion !== 2 || snapshot.goal === "SHOP"),
+      ),
       variant: {
         schemaVersion: snapshot.schemaVersion ?? 1,
         template: snapshot.template,

@@ -54,6 +54,15 @@ async function publish(data: any, idempotencyKey = key()) {
     ).expect(200)
   ).body;
 }
+async function activate(page: { _id: string; revision: number }) {
+  return (
+    await auth("patch", `/landing-page/pages/${page._id}/access`, {
+      mode: "IMMEDIATE",
+      timezone: "Asia/Manila",
+      expectedPageRevision: page.revision,
+    }).expect(200)
+  ).body;
+}
 beforeAll(async () => {
   stop = await startTestDatabase();
   fixture = await seedBrowserFixtures();
@@ -157,8 +166,8 @@ describe("landing catalog expansion: real persistence and tenant boundaries", ()
     const result = await publish(first, operationKey);
     const replay = await publish(first, operationKey);
     expect(result.revision).toBe(replay.revision);
-    first.page = result;
-    second.page = await publish(second);
+    first.page = await activate(result);
+    second.page = await activate(await publish(second));
     await request(app).get("/api/public/landing-pages/farm-shop").expect(200);
     await request(app).get("/api/public/landing-pages/holiday-shop").expect(200);
     await auth("post", `/landing-page/pages/${second.page._id}/publish`, {
@@ -288,7 +297,7 @@ describe("landing catalog expansion: real persistence and tenant boundaries", ()
       .post("/api/public/landing-pages/holiday-shop/orders")
       .send({
         idempotencyKey: key(),
-        customer: { name: "Customer", phone: "+639171111111", email: "" },
+        customer: { firstName: "Test", lastName: "Customer", phone: "+639171111111", email: "" },
         fulfillmentMethod: "PICKUP",
         paymentMethod: "PAY_ON_PICKUP",
         items: [{ sourceType: "PRODUCT", sourceId: String(product!._id), quantity: 1 }],

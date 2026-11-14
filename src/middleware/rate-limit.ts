@@ -52,6 +52,24 @@ export const loginLimiter = rateLimit({
   handler: jsonHandler,
 });
 
+export const publicPaymentUploadLimiter = rateLimit({
+  windowMs: 15 * 60_000,
+  limit: 15,
+  identifier: "payment-proof-uploads",
+  standardHeaders: "draft-8",
+  legacyHeaders: false,
+  handler: jsonHandler,
+});
+
+export const publicCheckoutPrepareLimiter = rateLimit({
+  windowMs: 15 * 60_000,
+  limit: 30,
+  identifier: "checkout-prepare",
+  standardHeaders: "draft-8",
+  legacyHeaders: false,
+  handler: jsonHandler,
+});
+
 export const registrationLimiter = rateLimit({
   windowMs: 60 * 60_000,
   limit: 5,

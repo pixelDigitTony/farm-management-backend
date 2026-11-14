@@ -1,4 +1,5 @@
 import mongoose from "mongoose";
+import sharp from "sharp";
 import request from "supertest";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { app } from "../../src/app.js";
@@ -7,6 +8,8 @@ import {
   Business,
   CatalogProduct,
   CustomerOrder,
+  OrderCheckoutSettings,
+  OrderPaymentProof,
   User,
 } from "../../src/models/index.js";
 import { updateOrderStatus } from "../../src/services/commerce.service.js";
@@ -31,7 +34,7 @@ async function login() {
 function orderInput(key: string, expectedTotal = 100) {
   return {
     idempotencyKey: key,
-    customer: { name: "Test Customer", phone: "+639171234568", email: "" },
+    customer: { firstName: "Test", lastName: "Customer", phone: "+639171234568", email: "" },
     fulfillmentMethod: "PICKUP",
     paymentMethod: "PAY_ON_PICKUP",
     items: [
@@ -171,5 +174,219 @@ describe("real authentication and public checkout", () => {
       cancellationReason: "Restore test stock",
     });
     expect((await CatalogProduct.findById(productId))?.availableQuantity).toBe(1);
+  });
+
+  it("enforces the store email setting independently of payment proof", async () => {
+    const token = (await login()).body.token;
+    const merchant = "/api/orders/checkout-settings";
+    const storefront = "/api/public/landing-pages/test-farm";
+    const settings = { requirePaymentProof: false, methods: [] };
+    const current = await request(app).get(merchant).auth(token, { type: "bearer" }).expect(200);
+    expect(current.body.requireCustomerEmail).toBe(false);
+    const enabled = await request(app)
+      .patch(merchant)
+      .auth(token, { type: "bearer" })
+      .send({ ...settings, requireCustomerEmail: true, expectedRevision: current.body.revision })
+      .expect(200);
+    try {
+      const page = await request(app).get(storefront).expect(200);
+      expect(page.body.checkoutPolicy).toMatchObject({
+        requireCustomerEmail: true,
+        requirePaymentProof: false,
+      });
+      const body = {
+        ...orderInput("required_email_checkout_req"),
+        expectedPolicyRevision: enabled.body.revision,
+      };
+      const missing = await request(app)
+        .post(`${storefront}/orders`)
+        .send({ ...body, customer: { ...body.customer, email: "  " } })
+        .expect(422);
+      expect(missing.body.code).toBe("CUSTOMER_EMAIL_REQUIRED");
+      await request(app)
+        .post(`${storefront}/orders`)
+        .send({ ...body, customer: { ...body.customer, email: "not-an-email" } })
+        .expect(422);
+      expect(await CustomerOrder.exists({ idempotencyKey: body.idempotencyKey })).toBeNull();
+      await request(app)
+        .post(`${storefront}/orders`)
+        .send({ ...body, customer: { ...body.customer, email: "buyer@example.test" } })
+        .expect(201);
+      expect(
+        (await CustomerOrder.findOne({ idempotencyKey: body.idempotencyKey }))?.customer.email,
+      ).toBe("buyer@example.test");
+      const disabled = await request(app)
+        .patch(merchant)
+        .auth(token, { type: "bearer" })
+        .send({ ...settings, requireCustomerEmail: false, expectedRevision: enabled.body.revision })
+        .expect(200);
+      await request(app)
+        .post(`${storefront}/orders`)
+        .send({
+          ...orderInput("optional_email_checkout_req"),
+          expectedPolicyRevision: disabled.body.revision,
+        })
+        .expect(201);
+    } finally {
+      await OrderCheckoutSettings.deleteOne({ businessId: fixture.business._id });
+    }
+  });
+
+  it("requires scoped evidence, commits it once, and serves the screenshot only to authorized staff", async () => {
+    const token = (await login()).body.token;
+    const merchant = "/api/orders/checkout-settings";
+    const storefront = "/api/public/landing-pages/test-farm";
+    const methods = [
+      { method: "GCASH", enabled: true, accountName: "Fixture Store", accountNumber: "000123" },
+      { method: "PAYMAYA", enabled: true, accountName: "Fixture Store", accountNumber: "000124" },
+      {
+        method: "BANK_TRANSFER",
+        enabled: true,
+        accountName: "Fixture Store",
+        accountNumber: "000125",
+        bankName: "Fixture Bank",
+      },
+    ];
+    const current = await request(app).get(merchant).auth(token, { type: "bearer" }).expect(200);
+    expect(current.body.requirePaymentProof).toBe(false);
+    await request(app)
+      .patch(merchant)
+      .auth(token, { type: "bearer" })
+      .send({ expectedRevision: 0, requirePaymentProof: true, methods: [] })
+      .expect(422);
+    const saved = await request(app)
+      .patch(merchant)
+      .auth(token, { type: "bearer" })
+      .send({ expectedRevision: 0, requirePaymentProof: true, methods })
+      .expect(200);
+    try {
+      await request(app)
+        .patch(merchant)
+        .auth(token, { type: "bearer" })
+        .send({ expectedRevision: 0, requirePaymentProof: false, methods })
+        .expect(409);
+      const page = await request(app).get(storefront).expect(200);
+      expect(page.body.checkoutPolicy).toMatchObject({
+        requirePaymentProof: true,
+        revision: saved.body.revision,
+        methods: expect.arrayContaining([
+          expect.objectContaining({ method: "GCASH", accountNumber: "000123" }),
+        ]),
+      });
+      expect(page.body.checkoutPolicy.updatedByUserId).toBeUndefined();
+      const cart = {
+        ...orderInput("proof_checkout_request_key"),
+        expectedPolicyRevision: saved.body.revision,
+      };
+      const cash = await request(app).post(`${storefront}/orders`).send(cart).expect(422);
+      expect(cash.body.code).toBe("PAYMENT_PROOF_REQUIRED");
+      const prepared = await request(app)
+        .post(`${storefront}/checkout/prepare`)
+        .send(cart)
+        .expect(200);
+      const bytes = await sharp({
+        create: { width: 32, height: 24, channels: 3, background: "white" },
+      })
+        .png()
+        .toBuffer();
+      const upload = (method: string, image: Buffer) =>
+        request(app)
+          .post(`${storefront}/payment-proofs`)
+          .set("Content-Type", "image/png")
+          .set("X-Payment-Method", method)
+          .set("X-Payment-Capability", prepared.body.capability)
+          .send(image);
+      await upload("GCASH", Buffer.from("not a screenshot")).expect(422);
+      const proof = await upload("GCASH", bytes).expect(201);
+      const paymentSubmission = {
+        senderName: "Ada Reyes",
+        reference: "001847",
+        amount: "100.00",
+        paidAt: new Date().toISOString(),
+        timeZone: "Asia/Manila",
+        proofId: proof.body.proofId,
+        capability: prepared.body.capability,
+      };
+      const body = { ...cart, paymentMethod: "GCASH", paymentSubmission };
+      await request(app)
+        .post(`${storefront}/orders`)
+        .send({ ...body, idempotencyKey: "another_proof_checkout_key" })
+        .expect(422);
+      await request(app)
+        .post(`${storefront}/orders`)
+        .send({ ...body, paymentMethod: "PAYMAYA" })
+        .expect(422);
+      const results = await Promise.all([
+        request(app).post(`${storefront}/orders`).send(body),
+        request(app).post(`${storefront}/orders`).send(body),
+      ]);
+      expect(results.map((result) => result.status).sort()).toEqual([200, 201]);
+      expect(results[0]?.body).toMatchObject({ status: "PENDING", proofSubmitted: true });
+      expect(results[0]?.body.paymentSubmission).toBeUndefined();
+      const order = await CustomerOrder.findOne({ idempotencyKey: cart.idempotencyKey });
+      expect(order?.customer.name).toBe("Test Customer");
+      expect(order?.paymentSubmission.reference).toBe("001847");
+      const screenshot = await OrderPaymentProof.findById(proof.body.proofId);
+      expect(String(screenshot?.orderId)).toBe(order?.id);
+      expect(screenshot?.expireAt).toBeUndefined();
+      const proofPath = `/api/orders/${order?.id}/payment-proof`;
+      await request(app).get(proofPath).expect(401);
+      const read = await request(app).get(proofPath).auth(token, { type: "bearer" }).expect(200);
+      expect(read.headers["content-type"]).toBe("image/webp");
+      expect(read.headers["cache-control"]).toContain("no-store");
+      await request(app).get(`/api/public/images/${proof.body.proofId}`).expect(404);
+      const otherBusiness = await Business.create({
+        businessName: "Proof Access Fixture",
+        businessNameNormalized: "proof access fixture",
+      });
+      const foreignEmail = "proof-owner@example.test";
+      await User.create({
+        businessId: otherBusiness._id,
+        name: "Proof Access Owner",
+        email: foreignEmail,
+        emailNormalized: foreignEmail,
+        phone: "+639171234580",
+        phoneNormalized: "+639171234580",
+        passwordHash: fixture.user.passwordHash,
+        mpinHash: fixture.user.mpinHash,
+        emailVerifiedAt: new Date(),
+        isApproved: true,
+        status: "ACTIVE",
+        role: 0,
+      });
+      const foreignLogin = await request(app)
+        .post("/api/auth/login")
+        .send({ method: "EMAIL_PASSWORD", email: foreignEmail, password: testCredentials.password })
+        .expect(200);
+      await request(app)
+        .get(proofPath)
+        .auth(foreignLogin.body.token, { type: "bearer" })
+        .expect(404);
+      const foreignSettings = await request(app)
+        .get(merchant)
+        .auth(foreignLogin.body.token, { type: "bearer" })
+        .expect(200);
+      expect(foreignSettings.body).toMatchObject({
+        requirePaymentProof: false,
+        revision: 0,
+        methods: [],
+      });
+
+      await request(app)
+        .patch(merchant)
+        .auth(token, { type: "bearer" })
+        .send({ expectedRevision: saved.body.revision, requirePaymentProof: false, methods })
+        .expect(200);
+      await request(app).post(`${storefront}/orders`).send(body).expect(200);
+      await request(app)
+        .post(`${storefront}/orders`)
+        .send({
+          ...body,
+          paymentSubmission: { ...paymentSubmission, amount: "99.00" },
+        })
+        .expect(409);
+    } finally {
+      await OrderCheckoutSettings.deleteOne({ businessId: fixture.business._id });
+    }
   });
 });

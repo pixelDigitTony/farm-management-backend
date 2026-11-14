@@ -12,6 +12,7 @@ import {
   LandingPageSavedTemplate,
   LandingPageVariant,
   MenuItem,
+  OrderCheckoutSettings,
 } from "../src/models/index.js";
 import { landingPagePublicRouter, landingPageRouter } from "../src/routes/landing-page.routes.js";
 import { filterPublishedCatalogItems } from "../src/services/commerce.service.js";
@@ -91,6 +92,7 @@ function matches(doc: any, filter: any): boolean {
   );
 }
 beforeEach(() => {
+  vi.spyOn(OrderCheckoutSettings, "findOne").mockReturnValue({ lean: async () => null } as any);
   documents = new Map();
   const operations = new Map<string, any>();
   vi.spyOn(LandingOperation, "findOne").mockImplementation(

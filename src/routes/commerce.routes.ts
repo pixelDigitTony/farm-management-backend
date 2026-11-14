@@ -1,4 +1,4 @@
-import { Router } from "express";
+import { Router, raw } from "express";
 import mongoose from "mongoose";
 import * as v from "valibot";
 import { assertImageReferences } from "../images/references.js";
@@ -13,13 +13,18 @@ import {
 } from "../lib/product-availability.js";
 import { inTransaction } from "../lib/transaction.js";
 import { getOwner } from "../middleware/auth.js";
-import { publicOrderLimiter } from "../middleware/rate-limit.js";
+import {
+  publicCheckoutPrepareLimiter,
+  publicOrderLimiter,
+  publicPaymentUploadLimiter,
+} from "../middleware/rate-limit.js";
 import {
   AuditLog,
   Business,
   CatalogDiscount,
   CatalogProduct,
   CustomerOrder,
+  OrderPaymentProof,
 } from "../models/index.js";
 import { catalogCategories, resolveCategory } from "../services/catalog-category.service.js";
 import { priceCatalogProducts, saveCatalogDiscount } from "../services/catalog-discount.service.js";
@@ -27,14 +32,24 @@ import {
   createCatalogProduct,
   createPublicOrder,
   normalizeProductInput,
+  paymentUploadContext,
+  preparePublicCheckout,
   updateOrderStatus,
 } from "../services/commerce.service.js";
+import {
+  getCheckoutSettings,
+  proofByteLimit,
+  saveCheckoutSettings,
+  savePaymentProof,
+} from "../services/order-checkout.service.js";
 import { catalogDiscountInput } from "../validation/catalog-discount.js";
 import {
   catalogProductSchema,
+  checkoutPrepareSchema,
   orderStatusSchema,
   publicOrderSchema,
 } from "../validation/commerce.js";
+import { checkoutSettingsInput, digitalMethodSchema } from "../validation/order-checkout.js";
 import { catalogMyDayRouter } from "./catalog-my-day.routes.js";
 
 export const catalogRouter = Router();
@@ -297,36 +312,121 @@ orderRouter.get("/", async (request, response) => {
     CustomerOrder.find(filter).sort({ createdAt: -1 }).limit(200).lean(),
     CustomerOrder.countDocuments({ businessId: owner.businessId, status: "PENDING" }),
   ]);
-  response.json({ items, pendingCount });
+  response.set("Cache-Control", "private, no-store").json({ items, pendingCount });
+});
+
+orderRouter.get("/checkout-settings", async (request, response) => {
+  response
+    .set("Cache-Control", "no-store")
+    .json(await getCheckoutSettings(getOwner(request).businessId));
+});
+
+orderRouter.patch("/checkout-settings", async (request, response) => {
+  const { businessId, userId } = getOwner(request);
+  response
+    .set("Cache-Control", "no-store")
+    .json(
+      await saveCheckoutSettings(businessId, userId, v.parse(checkoutSettingsInput, request.body)),
+    );
+});
+
+orderRouter.get("/:id/payment-proof", async (request, response) => {
+  response.set("Cache-Control", "private, no-store");
+  const { businessId } = getOwner(request);
+  const orderId = request.params.id;
+  if (!mongoose.isValidObjectId(orderId))
+    throw new HttpError(404, "Payment screenshot was not found");
+  const order = await CustomerOrder.findOne({ _id: orderId, businessId })
+    .select("paymentSubmission.proofId")
+    .lean();
+  if (!order?.paymentSubmission?.proofId)
+    throw new HttpError(404, "Payment screenshot was not found");
+  const proof = await OrderPaymentProof.findOne({
+    _id: order.paymentSubmission.proofId,
+    businessId,
+    orderId,
+  }).select("+bytes");
+  if (!proof) throw new HttpError(404, "Payment screenshot was not found");
+  response.set("X-Content-Type-Options", "nosniff").type(proof.mime).send(proof.bytes);
 });
 
 orderRouter.get("/:id", async (request, response) => {
+  response.set("Cache-Control", "private, no-store");
   const owner = getOwner(request);
   if (!mongoose.isValidObjectId(request.params.id)) throw new HttpError(400, "Invalid order id");
   const order = await CustomerOrder.findOne({
     _id: request.params.id,
     businessId: owner.businessId,
-  });
+  }).lean();
   if (!order) throw new HttpError(404, "Order was not found");
-  response.json(order);
+  response.json({ ...order, id: String(order._id) });
 });
 
 orderRouter.patch("/:id/status", async (request, response) => {
   const owner = getOwner(request);
-  response.json(
-    await updateOrderStatus(
-      owner.businessId,
-      owner.userId,
-      request.params.id,
-      v.parse(orderStatusSchema, request.body),
-    ),
+  const order = await updateOrderStatus(
+    owner.businessId,
+    owner.userId,
+    request.params.id,
+    v.parse(orderStatusSchema, request.body),
   );
+  response.set("Cache-Control", "private, no-store").json({ ...order.toObject(), id: order.id });
 });
+
+commercePublicRouter.post(
+  "/landing-pages/:slug/checkout/prepare",
+  publicCheckoutPrepareLimiter,
+  async (request, response) => {
+    response
+      .set("Cache-Control", "no-store")
+      .json(
+        await preparePublicCheckout(
+          String(request.params.slug),
+          v.parse(checkoutPrepareSchema, request.body),
+        ),
+      );
+  },
+);
+
+const readPaymentImage = raw({ type: "image/*", limit: proofByteLimit, inflate: false });
+commercePublicRouter.post(
+  "/landing-pages/:slug/payment-proofs",
+  publicPaymentUploadLimiter,
+  (request, response, next) => {
+    response.set("Cache-Control", "no-store");
+    if (!request.is(["image/jpeg", "image/png", "image/webp"]))
+      return next(new HttpError(415, "Choose a JPEG, PNG, or WebP screenshot."));
+    readPaymentImage(request, response, (error?: { status?: number }) => {
+      if (error?.status === 413)
+        return next(new HttpError(413, "Choose a screenshot of 10 MiB or less."));
+      if (error)
+        return next(new HttpError(error.status ?? 422, "The screenshot could not be uploaded."));
+      next();
+    });
+  },
+  async (request, response) => {
+    const { page, policy } = await paymentUploadContext(String(request.params.slug));
+    if (!policy.requirePaymentProof)
+      throw new HttpError(
+        409,
+        "Payment proof is currently disabled.",
+        undefined,
+        "CHECKOUT_SETTINGS_CHANGED",
+      );
+    const method = v.parse(digitalMethodSchema, request.get("X-Payment-Method"));
+    const capability = request.get("X-Payment-Capability") ?? "";
+    const type = request.get("Content-Type")?.split(";")[0]?.trim().toLowerCase() ?? "";
+    response
+      .status(201)
+      .json(await savePaymentProof(page, policy, method, capability, request.body, type));
+  },
+);
 
 commercePublicRouter.post(
   "/landing-pages/:slug/orders",
   publicOrderLimiter,
   async (request, response) => {
+    response.set("Cache-Control", "no-store");
     const result = await createPublicOrder(
       String(request.params.slug),
       v.parse(publicOrderSchema, request.body),
@@ -336,6 +436,7 @@ commercePublicRouter.post(
       status: result.order.status,
       total: result.order.total,
       created: result.created,
+      proofSubmitted: Boolean(result.order.paymentSubmission),
     });
   },
 );

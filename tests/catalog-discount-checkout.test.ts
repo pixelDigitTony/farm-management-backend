@@ -7,17 +7,19 @@ import {
   CustomerOrder,
   LandingPage,
   MenuItem,
+  OrderCheckoutSettings,
 } from "../src/models/index.js";
 import { createPublicOrder } from "../src/services/commerce.service.js";
 import type { PublicOrderInput } from "../src/validation/commerce.js";
 
 const productId = new Types.ObjectId();
 const promotionId = new Types.ObjectId();
+const pageId = new Types.ObjectId();
 let promotion: any;
 function orderInput(price = 75): PublicOrderInput {
   return {
     idempotencyKey: "discount_test_checkout_123",
-    customer: { name: "Test", phone: "123456", email: "" },
+    customer: { firstName: "Test", lastName: "Customer", phone: "123456", email: "" },
     fulfillmentMethod: "PICKUP",
     paymentMethod: "PAY_ON_PICKUP",
     deliveryAddress: "",
@@ -49,7 +51,7 @@ beforeEach(() => {
   };
   vi.spyOn(LandingPage, "findOne").mockReturnValue({
     lean: async () => ({
-      _id: new Types.ObjectId(),
+      _id: pageId,
       businessId: new Types.ObjectId(),
       slug: "test",
       isPublished: true,
@@ -73,7 +75,8 @@ beforeEach(() => {
     }),
   } as any);
   vi.spyOn(Business, "exists").mockResolvedValue({ _id: new Types.ObjectId() });
-  vi.spyOn(CustomerOrder, "findOne").mockResolvedValue(null);
+  vi.spyOn(CustomerOrder, "findOne").mockReturnValue({ select: async () => null } as any);
+  vi.spyOn(OrderCheckoutSettings, "findOne").mockReturnValue({ lean: async () => null } as any);
   // Mongoose queries support chaining for public lists and awaiting for checkout.
   const query = (items: unknown[]): any =>
     Object.assign(Promise.resolve(items), {
@@ -154,8 +157,8 @@ describe("discounted checkout", () => {
     expect(CustomerOrder.create).not.toHaveBeenCalled();
   });
   it("returns the existing order on retry even after a sale expires", async () => {
-    const previous = { _id: new Types.ObjectId(), total: "150.00" };
-    vi.mocked(CustomerOrder.findOne).mockResolvedValue(previous as any);
+    const previous = { _id: new Types.ObjectId(), landingPageId: pageId, total: "150.00" };
+    vi.mocked(CustomerOrder.findOne).mockReturnValue({ select: async () => previous } as any);
     promotion.isEnabled = false;
     const result = await createPublicOrder("test", orderInput());
     expect(result).toEqual({ order: previous, created: false });
@@ -180,7 +183,7 @@ describe("closed storefront checkout", () => {
         }),
       } as any);
       await expect(createPublicOrder("test", orderInput())).rejects.toMatchObject({ status: 404 });
-      expect(CustomerOrder.findOne).not.toHaveBeenCalled();
+      expect(CustomerOrder.create).not.toHaveBeenCalled();
     },
   );
 });
