@@ -73,7 +73,7 @@ const definitions = [
     revision: 3,
     name: "Boutique Classic",
     description:
-      "Four-photo strip, compact product cards, customer stories and a collection close.",
+      "An opening photo fan, expressive lookbook motion, product covers and customer stories.",
     category: "Boutique · Retail",
     goal: "SHOP",
     sceneId: "boutique-background",
@@ -103,6 +103,7 @@ const definitions = [
 ] as const;
 export const landingTemplates = definitions.map((d) => ({
   ...d,
+  revision: d.revision + (d.id === "everyday-boutique" ? 2 : 1),
   preview: `/landing-assets/previews/${d.id}.webp`,
   mobilePreview: pack.scenes.find((s) => s.id === d.sceneId)!.mobilePoster,
   orderingPreview:
@@ -129,8 +130,11 @@ export function createLandingPreset(
 ): LandingPageVariantInput {
   const definition = definitions.find((d) => d.id === id);
   if (!definition) throw new HttpError(422, "Unknown landing template");
-  const rev = revision ?? definition.revision;
-  if (!Number.isInteger(rev) || rev < 1 || rev > definition.revision)
+  const motionRevision = definition.revision + 1;
+  const latestRevision = motionRevision + (id === "everyday-boutique" ? 1 : 0);
+  const rev = revision ?? latestRevision;
+  const lookbook = id === "everyday-boutique" && rev === 5;
+  if (!Number.isInteger(rev) || rev < 1 || rev > latestRevision)
     throw new HttpError(422, "Unsupported template revision");
   const active = catalog
     .filter((i) => i.isAvailable)
@@ -174,8 +178,9 @@ export function createLandingPreset(
           : ("MODERN_GROTESK" as const),
     bodyFont: "APP_SANS" as const,
     contentMaxWidth: 1280 as const,
-    motionLevel: "SUBTLE" as const,
-    ...(rev === definition.revision ? { background } : {}),
+    motionLevel: lookbook ? ("EXPRESSIVE" as const) : ("SUBTLE" as const),
+    ...(lookbook ? { motionStyle: "BOUTIQUE_LOOKBOOK" as const } : {}),
+    ...(rev >= definition.revision ? { background } : {}),
   };
   const sections: LandingPageVariantInput["sections"] = [];
   const block = (
@@ -191,7 +196,15 @@ export function createLandingPreset(
       width: "FULL",
       content,
       appearance,
-      motion,
+      motion: lookbook
+        ? undefined
+        : motion && rev === motionRevision
+          ? {
+              ...motion,
+              durationMs: type === "HERO" ? 1800 : type === "MEDIA_STORY" ? 1600 : 1500,
+              mobile: "SUBTLE",
+            }
+          : motion,
     }) as Block;
   const add = (
     name: string,
@@ -474,6 +487,13 @@ export function createLandingPreset(
       textColor: id === "everyday-boutique" ? textColor : "#FFFFFF",
     },
   );
+  if (lookbook) {
+    const close = sections.find((section) => section.anchor === "collection-close");
+    if (close) {
+      close.backgroundColor = textColor;
+      close.textColor = backgroundColor;
+    }
+  }
   return v.parse(landingPageVariantUpdateSchema, {
     name: definition.name,
     schemaVersion: 2,

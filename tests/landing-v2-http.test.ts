@@ -192,6 +192,7 @@ const create = async (templateId = "farm-and-market", templateRevision?: number)
 describe("V2 HTTP contracts with isolated model adapters (no database)", () => {
   it("round-trips metadata, nested edits and inactive modes through save, duplicate, publish and public read; reset preserves the live snapshot", async () => {
     const created = await create();
+    created.theme.motionStyle = "BOUTIQUE_LOOKBOOK";
     const image = {
       url: "/api/images/507f1f77bcf86cd799439040",
       alt: "Merchant backdrop",
@@ -202,6 +203,14 @@ describe("V2 HTTP contracts with isolated model adapters (no database)", () => {
     created.theme.background.mode = "COLOR";
     const hero = created.sections[1].components[0];
     hero.content.title = "My edited headline";
+    hero.motion = {
+      preset: "IMAGE_REVEAL",
+      durationMs: 1800,
+      intensity: "STANDARD",
+      mobile: "SUBTLE",
+      playback: "SCROLL",
+      staggerMs: 85,
+    };
     hero.appearance.typography = {
       heading: { fontFamily: "PLAYFAIR_DISPLAY", fontWeight: 600, fontStyle: "italic" },
       label: { fontFamily: "INTER" },
@@ -213,8 +222,9 @@ describe("V2 HTTP contracts with isolated model adapters (no database)", () => {
         .expect(200)
     ).body;
     expect(saved.schemaVersion).toBe(2);
-    expect(saved.template).toEqual({ id: "farm-and-market", revision: 2 });
+    expect(saved.template).toEqual({ id: "farm-and-market", revision: 3 });
     expect(saved.goal).toBe("SHOP");
+    expect(saved.theme.motionStyle).toBe("BOUTIQUE_LOOKBOOK");
     expect(saved.theme.background.image).toEqual(image);
     expect(saved.theme.background.threeD).toEqual(created.theme.background.threeD);
     expect(saved.sections).toEqual(created.sections);
@@ -269,6 +279,7 @@ describe("V2 HTTP contracts with isolated model adapters (no database)", () => {
         .expect(201)
     ).body;
     expect(template.document.sections).toEqual(saved.sections);
+    expect(template.document.theme.motionStyle).toBe("BOUTIQUE_LOOKBOOK");
     const applied = (
       await request(app)
         .post("/api/landing-page/variants")
@@ -276,6 +287,7 @@ describe("V2 HTTP contracts with isolated model adapters (no database)", () => {
         .expect(201)
     ).body;
     expect(applied.sections).toEqual(saved.sections);
+    expect(applied.theme.motionStyle).toBe("BOUTIQUE_LOOKBOOK");
     await request(app).post(`/api/landing-page/variants/${saved._id}/publish`).expect(200);
     // Publication prepares content; activation is an independent owner action.
     expect(page.publicAccess.mode).toBe("INACTIVE");
@@ -290,6 +302,7 @@ describe("V2 HTTP contracts with isolated model adapters (no database)", () => {
     const read = (await request(app).get("/api/public/landing-pages/isolated-store").expect(200))
       .body;
     expect(read.variant.template).toEqual(saved.template);
+    expect(read.variant.theme.motionStyle).toBe("BOUTIQUE_LOOKBOOK");
     expect(read.variant.theme.background).toEqual(saved.theme.background);
     expect(read.variant.sections).toEqual(saved.sections);
     const reset = (
@@ -310,6 +323,23 @@ describe("V2 HTTP contracts with isolated model adapters (no database)", () => {
     await request(app).patch(`/api/landing-page/variants/${doc._id}`).send(doc).expect(409);
     expect(json(documents.get(doc._id)).theme).toEqual(before.theme);
     expect(json(documents.get(doc._id)).sections).toEqual(before.sections);
+  });
+  it("accepts Boutique revision 5 and rejects unknown styles and unsupported revisions", async () => {
+    const doc = await create("everyday-boutique", 5);
+    expect(doc.theme.motionStyle).toBe("BOUTIQUE_LOOKBOOK");
+    await request(app)
+      .patch(`/api/landing-page/variants/${doc._id}`)
+      .send({ ...doc, theme: { ...doc.theme, motionStyle: "UNKNOWN" } })
+      .expect(422);
+    for (const [templateId, templateRevision] of [
+      ["everyday-boutique", 6],
+      ["farm-and-market", 4],
+    ]) {
+      await request(app)
+        .post("/api/landing-page/variants")
+        .send({ name: "Unsupported", templateId, templateRevision, goal: "SHOP" })
+        .expect(422);
+    }
   });
   it("checks ownership recursively, including inactive background images and story/catalog references", async () => {
     const doc = await create();

@@ -45,7 +45,9 @@ describe("Universal V2 landing documents", () => {
               c.content.catalogItemRefs.every((r) => r.sourceId === catalog[0]!.sourceId),
             ),
         ).toBe(true);
-        expect(doc.theme.background?.mode).toBe(revision === t.revision ? "THREE_D" : undefined);
+        expect(doc.theme.background?.mode).toBe(
+          revision >= (t.id === "everyday-boutique" ? 3 : 2) ? "THREE_D" : undefined,
+        );
         expect(parse(landingPageVariantUpdateSchema, JSON.parse(JSON.stringify(doc)))).toEqual(doc);
       }
   });
@@ -87,7 +89,7 @@ describe("Universal V2 landing documents", () => {
     }
   });
   it("rejects unsupported revisions, media, effects, unsafe links and duplicate infrastructure", () => {
-    expect(() => createLandingPreset("bold-market", 3, undefined, null, catalog)).toThrow();
+    expect(() => createLandingPreset("bold-market", 4, undefined, null, catalog)).toThrow();
     expect(() =>
       parse(landingPageVariantCreateSchema, {
         name: "Test",

@@ -22,6 +22,39 @@ const catalog = [
 ];
 
 describe("mobile refinement preset defaults", () => {
+  it("enables entrances on mobile in new revisions and preserves historical overrides", () => {
+    for (const template of landingTemplates) {
+      const heroMotion = (revision: number) =>
+        createLandingPreset(template.id, revision, undefined, null, catalog)
+          .sections.flatMap((section) => section.components)
+          .find((block) => block.type === "HERO")?.motion;
+      const genericRevision = template.id === "everyday-boutique" ? 4 : template.revision;
+      expect(heroMotion(genericRevision)).toMatchObject({ durationMs: 1800, mobile: "SUBTLE" });
+      expect(heroMotion(genericRevision - 1)).toMatchObject({
+        durationMs: 500,
+        mobile: "STATIC",
+      });
+    }
+  });
+
+  it("opts Boutique revision 5 into lookbook motion without changing saved revisions", () => {
+    const latest = createLandingPreset("everyday-boutique", 5, "SHOP", null, catalog);
+    expect(latest.theme).toMatchObject({
+      motionStyle: "BOUTIQUE_LOOKBOOK",
+      motionLevel: "EXPRESSIVE",
+    });
+    expect(
+      latest.sections.flatMap((section) => section.components).every((block) => !block.motion),
+    ).toBe(true);
+    for (const revision of [1, 2, 3, 4])
+      expect(
+        createLandingPreset("everyday-boutique", revision, "SHOP", null, catalog).theme.motionStyle,
+      ).toBeUndefined();
+    expect(() => createLandingPreset("farm-and-market", 4, "SHOP", null, catalog)).toThrow(
+      "Unsupported template revision",
+    );
+  });
+
   it("creates neutral, unlinked story frames across supported templates and revisions", () => {
     for (const template of landingTemplates) {
       for (let revision = 1; revision <= template.revision; revision++) {

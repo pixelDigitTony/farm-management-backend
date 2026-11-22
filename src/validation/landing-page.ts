@@ -60,8 +60,10 @@ export const sceneIds = [
 export const motionSchema = v.object({
   preset: v.picklist(["NONE", "REVEAL", "PARALLAX", "IMAGE_REVEAL", "STICKY_STORY"]),
   intensity: v.picklist(["SUBTLE", "STANDARD"]),
-  durationMs: v.pipe(v.number(), v.finite(), v.minValue(150), v.maxValue(900)),
+  durationMs: v.pipe(v.number(), v.finite(), v.minValue(150), v.maxValue(2000)),
   mobile: v.picklist(["STATIC", "SUBTLE"]),
+  playback: v.optional(v.picklist(["ENTER", "SCROLL"])),
+  staggerMs: v.optional(v.pipe(v.number(), v.finite(), v.minValue(0), v.maxValue(150))),
 });
 const fraction = v.pipe(v.number(), v.finite(), v.minValue(0), v.maxValue(1));
 export const mediaAssetSchema = v.object({
@@ -542,6 +544,7 @@ export const landingPageThemeSchema = v.object({
   bodyFont: v.optional(v.picklist(["SYSTEM", "APP_SANS"])),
   contentMaxWidth: v.optional(v.picklist([1120, 1280, 1440])),
   motionLevel: v.optional(v.picklist(["OFF", "SUBTLE", "EXPRESSIVE"])),
+  motionStyle: v.optional(v.picklist(["STANDARD", "BOUTIQUE_LOOKBOOK"])),
   background: v.optional(backgroundSchema),
   primaryColor: color,
   backgroundColor: color,
@@ -650,7 +653,7 @@ export const landingPageVariantCreateSchema = v.pipe(
     name: requiredText(80),
     duplicateFromId: v.optional(v.string()),
     templateId: v.optional(v.picklist(templateIds)),
-    templateRevision: v.optional(v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(3))),
+    templateRevision: v.optional(v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(5))),
     goal: v.optional(v.picklist(["SHOP", "CATALOG", "INQUIRY"])),
   }),
   v.check(
@@ -666,7 +669,7 @@ export const landingPageVariantUpdateSchema = v.pipe(
     template: v.optional(
       v.object({
         id: v.picklist(templateIds),
-        revision: v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(3)),
+        revision: v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(5)),
       }),
     ),
     goal: v.optional(v.picklist(["SHOP", "CATALOG", "INQUIRY"])),
@@ -723,7 +726,7 @@ export const landingPageVariantUpdateSchema = v.pipe(
   ),
   v.check(
     (doc) =>
-      !doc.template || doc.template.revision <= (doc.template.id === "everyday-boutique" ? 3 : 2),
+      !doc.template || doc.template.revision <= (doc.template.id === "everyday-boutique" ? 5 : 3),
     "Unsupported template revision",
   ),
   v.check(
