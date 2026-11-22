@@ -17,7 +17,7 @@ The application already uses MongoDB transactions. Page creation, publish idempo
    npm.cmd run migrate:landing-catalog
    ```
 
-   The output contains counts and preflight conflicts, not connection credentials. Resolve any reported invalid timezone or malformed/colliding slug before applying.
+   The output includes the target database name, counts, and preflight conflicts. The command uses the same `MissVBusiness` database as the API. Resolve any reported invalid timezone or malformed/colliding slug before applying.
 
 3. Run the migration once its dry-run report is clear:
 
@@ -27,7 +27,7 @@ The application already uses MongoDB transactions. Page creation, publish idempo
 
    The migration is repeatable. It resolves stable, source-specific category IDs, backfills missing schedules to Always using the business timezone, records revision baselines and the explicit legacy page, replaces the obsolete unique businessId index with a listing index, and creates the new template/operation indexes. It preserves existing page IDs, slugs, snapshots, products' manual active/orderable flags, and orders. It does not automatically broaden legacy item selections.
 
-4. Deploy the frontend build and allow the new editor/catalog writes. Existing installations need the index migration before they can create a second page; editing a Mongoose index declaration alone does not remove the old database constraint.
+4. Deploy the frontend build and allow the new editor/catalog writes. API startup also removes the legacy unique business index after creating the current indexes. This repairs second-page creation on installations that still have the old index. The catalog and data backfills still use the migration command above.
 5. Verify the existing `PUBLIC_SITE_BASE_DOMAIN` / `VITE_PUBLIC_SITE_BASE_DOMAIN` configuration, wildcard DNS, wildcard TLS, frontend host routing, API CORS, image delivery, and cookie behavior for two distinct page subdomains. Environments without a base domain continue to use `/site/:slug`.
 
 `RESERVED_PUBLIC_SITE_SLUGS` can add comma-separated infrastructure labels to the built-in reserved names `api`, `app`, and `www`. Keep the list consistent across backend instances.

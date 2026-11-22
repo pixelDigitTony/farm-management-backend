@@ -26,6 +26,7 @@ import {
 } from "../services/commerce.service.js";
 import {
   idempotent,
+  isDuplicateLandingPageField,
   ownedPage,
   parseSlug,
   revisionFilter,
@@ -221,7 +222,7 @@ pageRoutes.patch("/settings", async (request: Request, response) => {
       { new: true },
     );
   } catch (error) {
-    if ((error as { code?: number }).code === 11000)
+    if (isDuplicateLandingPageField(error, "slug"))
       throw new HttpError(409, "This subdomain is already taken", undefined, "SUBDOMAIN_TAKEN");
     throw error;
   }

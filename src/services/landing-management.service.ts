@@ -138,6 +138,15 @@ export const newPageSchema = v.object({
   expectedVariantRevision: v.optional(v.pipe(v.number(), v.integer(), v.minValue(1))),
   savedTemplateId: v.optional(v.string()),
 });
+
+export function isDuplicateLandingPageField(error: unknown, field: "slug" | "businessId") {
+  const { code, keyPattern } = error as {
+    code?: number;
+    keyPattern?: Record<string, number>;
+  };
+  return code === 11000 && keyPattern?.[field] === 1 && Object.keys(keyPattern).length === 1;
+}
+
 export async function createPage(request: Request) {
   const owner = getOwner(request);
   const input = v.parse(newPageSchema, request.body);
@@ -223,8 +232,15 @@ export async function createPage(request: Request) {
       },
     );
   } catch (error) {
-    if ((error as { code?: number }).code === 11000)
+    if (isDuplicateLandingPageField(error, "slug"))
       throw new HttpError(409, "This subdomain is already taken", undefined, "SUBDOMAIN_TAKEN");
+    if (isDuplicateLandingPageField(error, "businessId"))
+      throw new HttpError(
+        503,
+        "Creating additional pages requires a database upgrade. Contact support.",
+        undefined,
+        "LANDING_PAGE_DATABASE_UPGRADE_REQUIRED",
+      );
     throw error;
   }
 }

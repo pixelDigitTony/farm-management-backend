@@ -10,6 +10,26 @@ import {
 } from "../models/index.js";
 import { catalogCategories } from "./catalog-category.service.js";
 
+export async function dropLegacyLandingPageBusinessIndex() {
+  // The original schema allowed only one page per business. Keep the global slug index.
+  const indexes = await LandingPage.collection.indexes();
+  for (const { name, key, unique, sparse, partialFilterExpression } of indexes) {
+    const legacy =
+      unique &&
+      !sparse &&
+      !partialFilterExpression &&
+      Object.keys(key).length === 1 &&
+      key.businessId === 1;
+    if (!name || !legacy) continue;
+    try {
+      await LandingPage.collection.dropIndex(name);
+    } catch (error) {
+      // Another API instance may have removed the index since this instance listed it.
+      if ((error as { code?: number }).code !== 27) throw error;
+    }
+  }
+}
+
 export async function migrateLandingCatalog(apply = false) {
   const pages = await LandingPage.find().sort({ createdAt: 1 }).lean();
   const businesses = await Business.find().select("timezone").lean();
@@ -52,12 +72,6 @@ export async function migrateLandingCatalog(apply = false) {
   }
   for (const model of [CatalogProduct, LandingPage, LandingPageVariant, LandingPageSavedTemplate])
     await model.updateMany({ revision: { $exists: false } }, { $set: { revision: 1 } });
-  // Deliberate index replacement; syncIndexes could remove unrelated indexes.
-  const indexes = await LandingPage.collection.indexes();
-  const old = indexes.find(
-    (index) => index.unique && Object.keys(index.key).length === 1 && index.key.businessId === 1,
-  );
-  if (old?.name) await LandingPage.collection.dropIndex(old.name);
   for (const model of [
     LandingPage,
     LandingPageVariant,
@@ -66,6 +80,7 @@ export async function migrateLandingCatalog(apply = false) {
     LandingOperation,
   ])
     await model.createIndexes();
+  await dropLegacyLandingPageBusinessIndex();
   await Business.updateMany({}, { $set: { landingCatalogMigrationVersion: 1 } });
   return report;
 }

@@ -1,4 +1,5 @@
 import mongoose from "mongoose";
+import { dropLegacyLandingPageBusinessIndex } from "../services/landing-catalog-migration.js";
 import { env } from "./env.js";
 
 export async function connectDatabase() {
@@ -9,6 +10,7 @@ export async function connectDatabase() {
   });
   await migrateNumericRoles();
   await Promise.all(Object.values(mongoose.models).map((model) => model.createIndexes()));
+  await dropLegacyLandingPageBusinessIndex();
 }
 
 async function migrateNumericRoles() {

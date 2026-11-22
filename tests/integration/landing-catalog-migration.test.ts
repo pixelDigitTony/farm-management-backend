@@ -1,7 +1,10 @@
+import { randomUUID } from "node:crypto";
+import request from "supertest";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { app } from "../../src/app.js";
 import { Business, CatalogCategory, CatalogProduct, LandingPage } from "../../src/models/index.js";
 import { migrateLandingCatalog } from "../../src/services/landing-catalog-migration.js";
-import { seedBrowserFixtures } from "../support/seed.js";
+import { seedBrowserFixtures, testCredentials } from "../support/seed.js";
 import { startTestDatabase } from "./database.js";
 
 let stop: (() => Promise<void>) | undefined;
@@ -10,6 +13,14 @@ beforeAll(async () => {
   stop = await startTestDatabase();
   fixture = await seedBrowserFixtures();
   await LandingPage.collection.createIndex({ businessId: 1 }, { unique: true });
+  await LandingPage.collection.createIndex(
+    { businessId: 1 },
+    {
+      name: "unique_legacy_default",
+      unique: true,
+      partialFilterExpression: { isLegacyDefault: true },
+    },
+  );
   await CatalogProduct.updateOne(
     { _id: fixture.products[0]?._id },
     { $set: { isActive: false, isOrderable: false } },
@@ -40,6 +51,32 @@ describe("landing catalog migration rehearsal", () => {
     expect(dry.conflicts).toEqual([]);
     expect(dry.productsWithoutSchedule).toBe(before);
     expect(await CatalogCategory.countDocuments()).toBe(0);
+    const login = await request(app)
+      .post("/api/auth/login")
+      .send({ method: "EMAIL_PASSWORD", ...testCredentials })
+      .expect(200);
+    const authorization = { Authorization: `Bearer ${login.body.token}` };
+    const input = {
+      name: "Second",
+      slug: "second-after-migration",
+      templateId: "everyday-boutique",
+    };
+    const operationKey = randomUUID();
+    const create = (slug = input.slug, idempotencyKey = operationKey) =>
+      request(app)
+        .post("/api/landing-page/pages")
+        .set(authorization)
+        .set("Idempotency-Key", idempotencyKey)
+        .send({ ...input, slug });
+    await request(app)
+      .get("/api/landing-page/subdomains/availability")
+      .query({ slug: input.slug })
+      .set(authorization)
+      .expect(200, { slug: input.slug, status: "AVAILABLE" });
+    const blocked = await create().expect(503);
+    expect(blocked.body.code).toBe("LANDING_PAGE_DATABASE_UPGRADE_REQUIRED");
+    expect(await LandingPage.countDocuments({ businessId: fixture.business._id })).toBe(1);
+
     await migrateLandingCatalog(true);
     const categories = await CatalogCategory.countDocuments();
     await migrateLandingCatalog(true);
@@ -60,17 +97,16 @@ describe("landing catalog migration rehearsal", () => {
     expect(
       (await Business.findById(fixture.business._id).lean())?.landingCatalogMigrationVersion,
     ).toBe(1);
-    expect(
-      (await LandingPage.collection.indexes()).some(
-        (index) => index.unique && Object.keys(index.key).length === 1 && index.key.businessId,
-      ),
-    ).toBe(false);
-    await LandingPage.create({
-      businessId: fixture.business._id,
-      name: "Second",
-      slug: "second-after-migration",
-      siteTitle: "Second",
-    });
+    const indexes = await LandingPage.collection.indexes();
+    expect(indexes.map(({ name }) => name)).not.toContain("businessId_1");
+    expect(indexes.map(({ name }) => name)).toContain("unique_legacy_default");
+    const created = await create().expect(201);
+    expect(created.body.page.slug).toBe(input.slug);
+    expect(created.body.variant.landingPageId).toBe(created.body.page._id);
+    const replayed = await create().expect(201);
+    expect(replayed.body.page._id).toBe(created.body.page._id);
+    const collision = await create(input.slug, randomUUID()).expect(409);
+    expect(collision.body.code).toBe("SUBDOMAIN_TAKEN");
     expect(await LandingPage.countDocuments({ businessId: fixture.business._id })).toBe(2);
   });
 });
