@@ -28,7 +28,12 @@ describe("mobile refinement preset defaults", () => {
         createLandingPreset(template.id, revision, undefined, null, catalog)
           .sections.flatMap((section) => section.components)
           .find((block) => block.type === "HERO")?.motion;
-      const genericRevision = template.id === "everyday-boutique" ? 4 : template.revision;
+      const genericRevision =
+        template.id === "everyday-boutique"
+          ? 4
+          : template.id === "farm-and-market"
+            ? 3
+            : template.revision;
       expect(heroMotion(genericRevision)).toMatchObject({ durationMs: 1800, mobile: "SUBTLE" });
       expect(heroMotion(genericRevision - 1)).toMatchObject({
         durationMs: 500,
@@ -50,7 +55,7 @@ describe("mobile refinement preset defaults", () => {
       expect(
         createLandingPreset("everyday-boutique", revision, "SHOP", null, catalog).theme.motionStyle,
       ).toBeUndefined();
-    expect(() => createLandingPreset("farm-and-market", 4, "SHOP", null, catalog)).toThrow(
+    expect(() => createLandingPreset("farm-and-market", 5, "SHOP", null, catalog)).toThrow(
       "Unsupported template revision",
     );
   });
@@ -89,9 +94,9 @@ describe("mobile refinement preset defaults", () => {
   });
 
   it.each(["SHOP", "CATALOG", "INQUIRY"] as const)(
-    "gives Farm %s featured cards truthful destinations",
+    "preserves Farm revision 3 %s featured card destinations",
     (goal) => {
-      const doc = createLandingPreset("farm-and-market", undefined, goal, null, catalog);
+      const doc = createLandingPreset("farm-and-market", 3, goal, null, catalog);
       const showcase = doc.sections
         .flatMap((section) => section.components)
         .find((b) => b.type === "SHOWCASE");
@@ -108,6 +113,38 @@ describe("mobile refinement preset defaults", () => {
           target: { kind: "SECTION", sectionId: goal === "INQUIRY" ? "contact" : "order" },
         });
       }
+      expect(doc.commerce.orderingEnabled).toBe(goal === "SHOP");
+    },
+  );
+
+  it.each(["SHOP", "CATALOG", "INQUIRY"] as const)(
+    "uses one live Farm market for revision 4 %s and keeps its call to action accurate",
+    (goal) => {
+      const items = Array.from({ length: 201 }, (_, i) => ({
+        ...catalog[0]!,
+        sourceId: i.toString(16).padStart(24, "0"),
+        categoryId: i.toString(16).padStart(24, "0"),
+        category: "Department " + i,
+      }));
+      const doc = createLandingPreset("farm-and-market", undefined, goal, null, items);
+      const blocks = doc.sections.flatMap((section) => section.components);
+      expect(doc.theme).toMatchObject({ motionStyle: "FARM_MARKET", motionLevel: "EXPRESSIVE" });
+      expect(blocks.every((block) => !block.motion)).toBe(true);
+      expect(blocks.filter((block) => block.type === "CATALOG")).toHaveLength(1);
+      expect(blocks.find((block) => block.type === "HERO")?.content.primaryUrl).toBe(
+        goal === "INQUIRY" ? "#contact" : "#order",
+      );
+      const market = blocks.find((block) => block.type === "CATALOG");
+      expect(market?.content).toMatchObject({
+        heading: "Featured products",
+        categoryBinding: { mode: "ALL_CATEGORIES" },
+        catalogItemRefs: [],
+      });
+      expect(market?.appearance?.farmDepartments).toHaveLength(200);
+      expect(market?.appearance?.farmDepartments?.[25]).toMatchObject({
+        categoryId: items[25]!.categoryId,
+        featuredKey: "PRODUCT:" + items[25]!.sourceId,
+      });
       expect(doc.commerce.orderingEnabled).toBe(goal === "SHOP");
     },
   );

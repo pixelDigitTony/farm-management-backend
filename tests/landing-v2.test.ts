@@ -127,4 +127,122 @@ describe("Universal V2 landing documents", () => {
     delete oldClient.schemaVersion;
     expect(() => parse(landingPageVariantUpdateSchema, oldClient)).toThrow();
   });
+
+  it("supports Farm & Market rev 4 with dynamic per-category designs on CATALOG and MENU blocks", () => {
+    const rev3 = createLandingPreset(
+      "farm-and-market",
+      3,
+      "SHOP",
+      { businessName: "Miss V" },
+      catalog,
+    );
+    expect(rev3.theme.motionStyle).toBeUndefined();
+
+    const rev4 = createLandingPreset(
+      "farm-and-market",
+      4,
+      "SHOP",
+      { businessName: "Miss V" },
+      catalog,
+    );
+    expect(rev4.theme.motionStyle).toBe("FARM_MARKET");
+    expect(rev4.theme.motionLevel).toBe("EXPRESSIVE");
+
+    const catalogBlock = rev4.sections
+      .flatMap((section) => section.components)
+      .find((component) => component.type === "CATALOG");
+    expect(catalogBlock?.appearance?.cardLayout).toBe("OVERHEAD_MARKET");
+    expect(catalogBlock?.appearance?.orderPresentation).toBe("INLINE_SUMMARY");
+    expect(catalogBlock?.appearance?.farmRotisserie?.enabled).toBe(true);
+
+    // Assign 5 dynamic categories reusing the 3 designs across CATALOG and MENU blocks
+    const dynamicBindings = [
+      {
+        categoryId: "cat-1",
+        vessel: "CUTTING_BOARD" as const,
+        featuredKey: "PRODUCT:507f1f77bcf86cd799439011",
+      },
+      { categoryId: "cat-2", vessel: "CHAFING_DISH" as const },
+      { categoryId: "cat-3", vessel: "BASKET" as const },
+      { categoryId: "cat-4", vessel: "CUTTING_BOARD" as const },
+      { categoryId: "cat-5", vessel: "CHAFING_DISH" as const },
+    ];
+    if (catalogBlock?.appearance) {
+      catalogBlock.appearance.farmDepartments = dynamicBindings;
+      catalogBlock.appearance.farmProductCrops = [
+        { productKey: "PRODUCT:507f1f77bcf86cd799439011", fit: false, x: 42, y: 58, zoom: 135 },
+      ];
+      catalogBlock.appearance.typography = {
+        heading: { fontFamily: "FRAUNCES", fontWeight: 700 },
+      };
+    }
+    rev4.sections[2]?.components.push({
+      id: "menu-overhead",
+      type: "MENU",
+      enabled: true,
+      width: "FULL",
+      content: {
+        heading: "Daily menu",
+        body: "",
+        menuItemIds: [],
+        columns: 3,
+        displayMode: "HORIZONTAL",
+        categoryBinding: { mode: "ALL_CATEGORIES" },
+      },
+      appearance: {
+        cardLayout: "OVERHEAD_MARKET",
+        showDirectory: true,
+        farmDepartments: [
+          { categoryId: "menu-cat-a", vessel: "BASKET" },
+          { categoryId: "menu-cat-b", vessel: "CHAFING_DISH" },
+          { categoryId: "menu-cat-c", vessel: "CUTTING_BOARD" },
+          { categoryId: "menu-cat-d", vessel: "BASKET" },
+        ],
+      },
+    });
+    expect(parse(landingPageVariantUpdateSchema, JSON.parse(JSON.stringify(rev4)))).toEqual(rev4);
+
+    // Reject duplicate categoryId in farmDepartments
+    const dupDept = structuredClone(rev4);
+    const dupCatalog = dupDept.sections
+      .flatMap((section) => section.components)
+      .find((component) => component.type === "CATALOG");
+    if (dupCatalog?.appearance) {
+      dupCatalog.appearance.farmDepartments = [
+        { categoryId: "cat-1", vessel: "CUTTING_BOARD" },
+        { categoryId: "cat-1", vessel: "BASKET" },
+      ];
+    }
+    expect(() => parse(landingPageVariantUpdateSchema, dupDept)).toThrow();
+
+    // Reject out-of-range crop zoom
+    const badCrop = structuredClone(rev4);
+    const badCropCatalog = badCrop.sections
+      .flatMap((section) => section.components)
+      .find((component) => component.type === "CATALOG");
+    if (badCropCatalog?.appearance) {
+      badCropCatalog.appearance.farmProductCrops = [
+        { productKey: "PRODUCT:1", x: 50, y: 50, zoom: 300 },
+      ];
+    }
+    expect(() => parse(landingPageVariantUpdateSchema, badCrop)).toThrow();
+
+    // Reject broken SECTION anchor on Hero mapPins
+    const badPin = structuredClone(rev4);
+    const heroBlock = badPin.sections
+      .flatMap((section) => section.components)
+      .find((component) => component.type === "HERO");
+    if (heroBlock && heroBlock.type === "HERO") {
+      heroBlock.content.mapPins = [
+        {
+          id: "pin-bad",
+          label: "Broken",
+          x: 50,
+          y: 50,
+          target: { kind: "SECTION", sectionId: "non-existent-section" },
+        },
+      ];
+    }
+    expect(() => parse(landingPageVariantUpdateSchema, badPin)).toThrow();
+  });
 });

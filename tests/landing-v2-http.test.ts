@@ -222,7 +222,7 @@ describe("V2 HTTP contracts with isolated model adapters (no database)", () => {
         .expect(200)
     ).body;
     expect(saved.schemaVersion).toBe(2);
-    expect(saved.template).toEqual({ id: "farm-and-market", revision: 3 });
+    expect(saved.template).toEqual({ id: "farm-and-market", revision: 4 });
     expect(saved.goal).toBe("SHOP");
     expect(saved.theme.motionStyle).toBe("BOUTIQUE_LOOKBOOK");
     expect(saved.theme.background.image).toEqual(image);
@@ -333,7 +333,7 @@ describe("V2 HTTP contracts with isolated model adapters (no database)", () => {
       .expect(422);
     for (const [templateId, templateRevision] of [
       ["everyday-boutique", 6],
-      ["farm-and-market", 4],
+      ["farm-and-market", 5],
     ]) {
       await request(app)
         .post("/api/landing-page/variants")

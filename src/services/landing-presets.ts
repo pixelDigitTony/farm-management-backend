@@ -25,6 +25,9 @@ type CatalogItem = {
   mediaUrls: string[];
   isAvailable: boolean;
   isFeatured: boolean;
+  effectiveActive?: boolean;
+  categoryId?: string;
+  category?: string;
 };
 const definitions = [
   {
@@ -92,20 +95,23 @@ const definitions = [
     revision: 2,
     name: "Farm & Market",
     description:
-      "A landscape banner, three offering paths and a connected inline cart and order review.",
+      "An illustrated farm map, dynamic overhead market counters with selectable board, tray and basket frames, a turning 3-roast rotisserie and an inline receipt basket.",
     category: "Community · Commerce",
     goal: "SHOP",
     sceneId: "farm-scenery",
     preview: "farm-3d-landscape",
     orderingPreview: "market-ribs",
-    sections: ["Welcome", "Offerings", "Our promise", "Order", "Contact"],
+    sections: ["Welcome", "Market & order", "Contact"],
   },
 ] as const;
 export const landingTemplates = definitions.map((d) => ({
   ...d,
-  revision: d.revision + (d.id === "everyday-boutique" ? 2 : 1),
+  revision: d.revision + (d.id === "everyday-boutique" || d.id === "farm-and-market" ? 2 : 1),
   preview: `/landing-assets/previews/${d.id}.webp`,
-  mobilePreview: pack.scenes.find((s) => s.id === d.sceneId)!.mobilePoster,
+  mobilePreview:
+    d.id === "farm-and-market"
+      ? "/landing-assets/previews/farm-and-market-mobile.webp"
+      : pack.scenes.find((s) => s.id === d.sceneId)!.mobilePoster,
   orderingPreview:
     "orderingPreview" in d ? "/landing-assets/previews/farm-and-market-ordering.webp" : undefined,
 }));
@@ -131,9 +137,11 @@ export function createLandingPreset(
   const definition = definitions.find((d) => d.id === id);
   if (!definition) throw new HttpError(422, "Unknown landing template");
   const motionRevision = definition.revision + 1;
-  const latestRevision = motionRevision + (id === "everyday-boutique" ? 1 : 0);
+  const latestRevision =
+    motionRevision + (id === "everyday-boutique" || id === "farm-and-market" ? 1 : 0);
   const rev = revision ?? latestRevision;
   const lookbook = id === "everyday-boutique" && rev === 5;
+  const farmMarket = id === "farm-and-market" && rev === 4;
   if (!Number.isInteger(rev) || rev < 1 || rev > latestRevision)
     throw new HttpError(422, "Unsupported template revision");
   const active = catalog
@@ -142,13 +150,9 @@ export function createLandingPreset(
   const resolvedGoal =
     goal ?? (definition.goal === "SHOP" && !active.length ? "CATALOG" : definition.goal);
   const brand = business?.businessName?.slice(0, 120) || "Our business";
-  const [primaryColor, backgroundColor, surfaceColor, textColor, accentColor] = palettes[id] as [
-    string,
-    string,
-    string,
-    string,
-    string,
-  ];
+  const [primaryColor, backgroundColor, surfaceColor, textColor, accentColor] = farmMarket
+    ? (["#103F30", "#FFF8E6", "#FFFCF0", "#103F30", "#B83217"] as const)
+    : (palettes[id] as [string, string, string, string, string]);
   const background = {
     mode: "THREE_D" as const,
     color: backgroundColor,
@@ -166,7 +170,7 @@ export function createLandingPreset(
     surfaceColor,
     textColor,
     accentColor,
-    mutedTextColor: "#5C5A54",
+    mutedTextColor: farmMarket ? "#445D50" : "#5C5A54",
     borderColor: "#D6D6CD",
     fontStyle: "MODERN" as const,
     buttonStyle: id === "everyday-boutique" ? ("ROUNDED" as const) : ("PILL" as const),
@@ -177,9 +181,10 @@ export function createLandingPreset(
           ? ("DISPLAY_CONDENSED" as const)
           : ("MODERN_GROTESK" as const),
     bodyFont: "APP_SANS" as const,
-    contentMaxWidth: 1280 as const,
-    motionLevel: lookbook ? ("EXPRESSIVE" as const) : ("SUBTLE" as const),
+    contentMaxWidth: farmMarket ? (1440 as const) : (1280 as const),
+    motionLevel: lookbook || farmMarket ? ("EXPRESSIVE" as const) : ("SUBTLE" as const),
     ...(lookbook ? { motionStyle: "BOUTIQUE_LOOKBOOK" as const } : {}),
+    ...(farmMarket ? { motionStyle: "FARM_MARKET" as const } : {}),
     ...(rev >= definition.revision ? { background } : {}),
   };
   const sections: LandingPageVariantInput["sections"] = [];
@@ -196,15 +201,16 @@ export function createLandingPreset(
       width: "FULL",
       content,
       appearance,
-      motion: lookbook
-        ? undefined
-        : motion && rev === motionRevision
-          ? {
-              ...motion,
-              durationMs: type === "HERO" ? 1800 : type === "MEDIA_STORY" ? 1600 : 1500,
-              mobile: "SUBTLE",
-            }
-          : motion,
+      motion:
+        lookbook || farmMarket
+          ? undefined
+          : motion && rev === motionRevision
+            ? {
+                ...motion,
+                durationMs: type === "HERO" ? 1800 : type === "MEDIA_STORY" ? 1600 : 1500,
+                mobile: "SUBTLE",
+              }
+            : motion,
     }) as Block;
   const add = (
     name: string,
@@ -236,21 +242,85 @@ export function createLandingPreset(
     mapUrl: "",
   });
   const collectionAnchor = id === "farm-and-market" ? "order" : "collection";
-  const nav = [action("Explore", collectionAnchor), action("Contact", "contact")];
+  const farmCategories = farmMarket
+    ? Array.from(
+        new Map(
+          catalog
+            .filter((item) => item.effectiveActive !== false && item.categoryId && item.category)
+            .map((item) => [item.categoryId!, item.category!]),
+        ).entries(),
+      )
+    : [];
+  const farmVessels = ["CUTTING_BOARD", "CHAFING_DISH", "BASKET"] as const;
+  const farmDepartments = farmCategories.slice(0, 200).map(([categoryId], index) => {
+    const featured = active.find(
+      (item) => item.categoryId === categoryId && item.effectiveActive !== false && item.isFeatured,
+    );
+    return {
+      categoryId,
+      vessel: farmVessels[index % farmVessels.length]!,
+      ...(featured ? { featuredKey: `${featured.sourceType}:${featured.sourceId}` } : {}),
+    };
+  });
+  const farmMapPins = farmMarket
+    ? [
+        ...(farmCategories[0]
+          ? [
+              {
+                id: "pin-first",
+                label: farmCategories[0][1].slice(0, 40),
+                icon: "pig" as const,
+                x: 22,
+                y: 45,
+                mobileX: 24,
+                mobileY: 55,
+                target: { kind: "CATEGORY" as const, categoryId: farmCategories[0][0] },
+              },
+            ]
+          : []),
+        {
+          id: "pin-kitchen",
+          label: "Farm kitchen",
+          icon: "fire" as const,
+          x: 79,
+          y: 49,
+          mobileX: 75,
+          mobileY: 57,
+          target: { kind: "KITCHEN" as const },
+        },
+        ...(farmCategories[2]
+          ? [
+              {
+                id: "pin-third",
+                label: farmCategories[2][1].slice(0, 40),
+                icon: "sprout" as const,
+                x: 54,
+                y: 78,
+                mobileX: 59,
+                mobileY: 82,
+                target: { kind: "CATEGORY" as const, categoryId: farmCategories[2][0] },
+              },
+            ]
+          : []),
+      ]
+    : undefined;
+  const nav = farmMarket
+    ? [action("Market", collectionAnchor), action("Contact", "contact")]
+    : [action("Explore", collectionAnchor), action("Contact", "contact")];
   add(
     "Header",
     "site-header",
     [
       block("HEADER", {
         brand,
-        tagline: "",
+        tagline: farmMarket ? "Farm & Market" : "",
         navigation: nav,
         messagingUrl: "",
         showSearch: resolvedGoal !== "INQUIRY",
         showCart: resolvedGoal === "SHOP",
       }),
     ],
-    { padding: "SMALL", gap: "NONE" },
+    { padding: farmMarket ? "NONE" : "SMALL", gap: "NONE" },
   );
   const layouts = {
     "bold-market": "POSTER",
@@ -264,21 +334,46 @@ export function createLandingPreset(
     "editorial-studio": "Make it your own.",
     "architectural-escape": "A place for what's next.",
     "everyday-boutique": "Your next favorite.",
-    "farm-and-market": "Rooted in our community.",
+    "farm-and-market": farmMarket ? "From our farm\nto your table." : "Rooted in our community.",
   };
   const hero = block(
     "HERO",
     {
-      eyebrow: brand,
+      eyebrow: farmMarket ? "" : brand,
       title: titles[id],
-      body: "Discover our collection and the story behind it.",
+      body: farmMarket ? "" : "Discover our collection and the story behind it.",
       mediaUrl: "",
-      primaryLabel: resolvedGoal === "INQUIRY" ? "Get in touch" : "Explore collection",
+      primaryLabel:
+        resolvedGoal === "INQUIRY"
+          ? "Get in touch"
+          : farmMarket
+            ? "Shop the market"
+            : "Explore collection",
       primaryUrl: resolvedGoal === "INQUIRY" ? "#contact" : `#${collectionAnchor}`,
-      secondaryLabel: resolvedGoal === "INQUIRY" ? "Explore offerings" : "Get in touch",
-      secondaryUrl: resolvedGoal === "INQUIRY" ? `#${collectionAnchor}` : "#contact",
-      missionText: "Discover what we offer, directly from our business.",
-      media: id === "editorial-studio" ? media("studio-portrait") : undefined,
+      secondaryLabel: farmMarket
+        ? ""
+        : resolvedGoal === "INQUIRY"
+          ? "Explore offerings"
+          : "Get in touch",
+      secondaryUrl: farmMarket
+        ? ""
+        : resolvedGoal === "INQUIRY"
+          ? `#${collectionAnchor}`
+          : "#contact",
+      missionText: farmMarket ? "" : "Discover what we offer, directly from our business.",
+      media:
+        id === "editorial-studio"
+          ? media("studio-portrait")
+          : farmMarket
+            ? {
+                url: "/landing-assets/web/farm-and-market/valley.webp",
+                mobileUrl: "/landing-assets/web/farm-and-market/valley-phone.webp",
+                alt: "The farm, vegetable patch and kitchen in a valley lined with coconut palms",
+                focalPoint: { x: 0.5, y: 0.5 },
+                aspectRatio: "WIDE" as const,
+              }
+            : undefined,
+      mapPins: farmMapPins,
       stripMedia:
         id === "everyday-boutique"
           ? ["boutique-red", "boutique-dots", "boutique-pink", "boutique-sequin"].map((x) =>
@@ -306,7 +401,7 @@ export function createLandingPreset(
   add("Welcome", "welcome", [hero], {
     layoutVariant: "HERO",
     contentWidth: id === "everyday-boutique" || id === "farm-and-market" ? "FULL" : "WIDE",
-    padding: id === "everyday-boutique" ? "NONE" : "LARGE",
+    padding: id === "everyday-boutique" || farmMarket ? "NONE" : "LARGE",
   });
   const catalogBlock = block(
     "CATALOG",
@@ -314,23 +409,44 @@ export function createLandingPreset(
       heading:
         id === "everyday-boutique"
           ? "Featured arrivals"
-          : id === "farm-and-market"
-            ? "Order from our collection"
-            : "Explore the collection",
+          : farmMarket
+            ? "Featured products"
+            : id === "farm-and-market"
+              ? "Order from our collection"
+              : "Explore the collection",
       body: "",
-      catalogItemRefs: active
-        .slice(0, 24)
-        .map(({ sourceType, sourceId }) => ({ sourceType, sourceId })),
+      ...(farmMarket ? { categoryBinding: { mode: "ALL_CATEGORIES" as const } } : {}),
+      catalogItemRefs: farmMarket
+        ? []
+        : active.slice(0, 24).map(({ sourceType, sourceId }) => ({ sourceType, sourceId })),
       columns: id === "everyday-boutique" ? 2 : 3,
-      displayMode: id === "editorial-studio" ? "HORIZONTAL" : "VERTICAL",
+      displayMode: id === "editorial-studio" || farmMarket ? "HORIZONTAL" : "VERTICAL",
     },
     {
-      cardLayout: id === "everyday-boutique" ? "BOUTIQUE" : "STANDARD",
+      ...(farmMarket ? { layout: "RAIL" as const, showDirectory: true } : {}),
+      cardLayout:
+        id === "everyday-boutique" ? "BOUTIQUE" : farmMarket ? "OVERHEAD_MARKET" : "STANDARD",
+      ...(farmMarket
+        ? {
+            farmDepartments,
+            farmRotisserie: {
+              enabled: true,
+              categoryId: farmCategories[1]?.[0] ?? "",
+              heading: "Lechon",
+              headingAccent: "on the spit.",
+              hint: "Drag the rotisserie or tap for a quarter turn.",
+              actionLabel: "",
+              posterUrl: "/landing-assets/web/farm-and-market/lechon-poster.webp",
+              turnSheetUrl: "/landing-assets/web/farm-and-market/lechon-turn.webp",
+              hearthUrl: "/landing-assets/web/farm-and-market/hearth.webp",
+            },
+          }
+        : {}),
       showQuickView: true,
       showShopNow: id === "everyday-boutique",
       showAddToCart: true,
       orderPresentation: id === "farm-and-market" ? "INLINE_SUMMARY" : "DEFAULT",
-      addLabel: "Add to cart",
+      addLabel: farmMarket ? "Add" : "Add to cart",
       shopLabel: "Shop now",
       quickLabel: "Quick view",
     },
@@ -470,9 +586,17 @@ export function createLandingPreset(
     ]);
   }
   if (id === "farm-and-market") {
-    add("Offerings", "offerings", [offerings]);
-    add("Our promise", "promise", [features()], { padding: "SMALL" });
-    add("Order", collectionAnchor, [catalogBlock]);
+    if (farmMarket) {
+      add("Market & order", collectionAnchor, [catalogBlock], {
+        contentWidth: "FULL",
+        padding: "NONE",
+        gap: "NONE",
+      });
+    } else {
+      add("Offerings", "offerings", [offerings]);
+      add("Our promise", "promise", [features()], { padding: "SMALL" });
+      add("Order", collectionAnchor, [catalogBlock]);
+    }
   }
   if (id === "bold-market")
     add("Questions", "questions", [block("FAQ", { heading: "Your questions", items: [] })]);
@@ -480,11 +604,20 @@ export function createLandingPreset(
   add(
     "Footer",
     "site-footer",
-    [block("FOOTER", { brand, statement: "Discover our collection.", legal: "", links: nav })],
+    [
+      block("FOOTER", {
+        brand,
+        statement: farmMarket ? "From our farm to your table." : "Discover our collection.",
+        legal: "",
+        links: farmMarket
+          ? [action("Shop the market", collectionAnchor), action("Back to the farm", "welcome")]
+          : nav,
+      }),
+    ],
     {
-      padding: "LARGE",
-      backgroundColor: primaryColor,
-      textColor: id === "everyday-boutique" ? textColor : "#FFFFFF",
+      padding: farmMarket ? "SMALL" : "LARGE",
+      backgroundColor: farmMarket ? "#0D382C" : primaryColor,
+      textColor: id === "everyday-boutique" ? textColor : farmMarket ? "#FFF8E6" : "#FFFFFF",
     },
   );
   if (lookbook) {
@@ -497,6 +630,7 @@ export function createLandingPreset(
   return v.parse(landingPageVariantUpdateSchema, {
     name: definition.name,
     schemaVersion: 2,
+    ...(farmMarket ? { categoryBindingVersion: 1 } : {}),
     template: { id, revision: rev },
     goal: resolvedGoal,
     theme,

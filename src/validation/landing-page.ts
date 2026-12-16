@@ -125,6 +125,7 @@ export const landingFontFamilies = [
   "MONTSERRAT",
   "LORA",
   "PLAYFAIR_DISPLAY",
+  "FRAUNCES",
   "OSWALD",
   "ROBOTO_MONO",
 ] as const;
@@ -140,6 +141,48 @@ export const landingTypographySchema = v.object({
   heading: v.optional(landingTextStyleSchema),
   body: v.optional(landingTextStyleSchema),
   label: v.optional(landingTextStyleSchema),
+});
+
+export const farmVessels = ["CUTTING_BOARD", "CHAFING_DISH", "BASKET"] as const;
+export const farmDepartmentSchema = v.object({
+  categoryId: requiredText(120),
+  vessel: v.picklist(farmVessels),
+  featuredKey: v.optional(requiredText(160)),
+});
+export const farmProductCropSchema = v.object({
+  productKey: requiredText(160),
+  sourceKey: v.optional(requiredText(32)),
+  fit: v.optional(v.boolean()),
+  x: v.pipe(v.number(), v.finite(), v.minValue(0), v.maxValue(100)),
+  y: v.pipe(v.number(), v.finite(), v.minValue(0), v.maxValue(100)),
+  zoom: v.pipe(v.number(), v.finite(), v.minValue(100), v.maxValue(240)),
+});
+export const farmRotisserieSchema = v.object({
+  enabled: v.optional(v.boolean()),
+  categoryId: v.optional(shortText(120)),
+  heading: v.optional(shortText(120)),
+  headingAccent: v.optional(shortText(120)),
+  hint: v.optional(shortText(200)),
+  actionLabel: v.optional(shortText(40)),
+  posterUrl: v.optional(v.union([v.literal(""), mediaUrl])),
+  turnSheetUrl: v.optional(v.union([v.literal(""), mediaUrl])),
+  hearthUrl: v.optional(v.union([v.literal(""), mediaUrl])),
+});
+export const farmMapPinTargetSchema = v.variant("kind", [
+  v.object({ kind: v.literal("CATEGORY"), categoryId: requiredText(120) }),
+  v.object({ kind: v.literal("KITCHEN") }),
+  v.object({ kind: v.literal("SECTION"), sectionId: componentId }),
+  v.object({ kind: v.literal("LINK"), url: safeLink }),
+]);
+export const farmMapPinSchema = v.object({
+  id: componentId,
+  label: requiredText(40),
+  icon: v.optional(v.picklist(["pig", "fire", "sprout", "leaf", "pin", "star"])),
+  x: v.pipe(v.number(), v.finite(), v.minValue(0), v.maxValue(100)),
+  y: v.pipe(v.number(), v.finite(), v.minValue(0), v.maxValue(100)),
+  mobileX: v.optional(v.pipe(v.number(), v.finite(), v.minValue(0), v.maxValue(100))),
+  mobileY: v.optional(v.pipe(v.number(), v.finite(), v.minValue(0), v.maxValue(100))),
+  target: farmMapPinTargetSchema,
 });
 
 const appearance = v.optional(
@@ -163,7 +206,29 @@ const appearance = v.optional(
         "SPLIT",
       ]),
     ),
-    cardLayout: v.optional(v.picklist(["STANDARD", "COMPACT", "BOUTIQUE"])),
+    cardLayout: v.optional(v.picklist(["STANDARD", "COMPACT", "BOUTIQUE", "OVERHEAD_MARKET"])),
+    showDirectory: v.optional(v.boolean()),
+    farmDepartments: v.optional(
+      v.pipe(
+        v.array(farmDepartmentSchema),
+        v.maxLength(200),
+        v.check(
+          (items) => new Set(items.map((item) => item.categoryId)).size === items.length,
+          "Assign each category design once",
+        ),
+      ),
+    ),
+    farmProductCrops: v.optional(
+      v.pipe(
+        v.array(farmProductCropSchema),
+        v.maxLength(300),
+        v.check(
+          (items) => new Set(items.map((item) => item.productKey)).size === items.length,
+          "Set framing once per product",
+        ),
+      ),
+    ),
+    farmRotisserie: v.optional(farmRotisserieSchema),
     panelPlacement: v.optional(v.picklist(["OVERLAP", "BELOW"])),
     showNumbers: v.optional(v.boolean()),
     showRating: v.optional(v.boolean()),
@@ -219,6 +284,7 @@ const heroComponent = v.object({
       ),
     ),
     missionText: v.optional(shortText(300)),
+    mapPins: v.optional(v.pipe(v.array(farmMapPinSchema), v.maxLength(8))),
   }),
 });
 
@@ -544,7 +610,7 @@ export const landingPageThemeSchema = v.object({
   bodyFont: v.optional(v.picklist(["SYSTEM", "APP_SANS"])),
   contentMaxWidth: v.optional(v.picklist([1120, 1280, 1440])),
   motionLevel: v.optional(v.picklist(["OFF", "SUBTLE", "EXPRESSIVE"])),
-  motionStyle: v.optional(v.picklist(["STANDARD", "BOUTIQUE_LOOKBOOK"])),
+  motionStyle: v.optional(v.picklist(["STANDARD", "BOUTIQUE_LOOKBOOK", "FARM_MARKET"])),
   background: v.optional(backgroundSchema),
   primaryColor: color,
   backgroundColor: color,
@@ -726,7 +792,13 @@ export const landingPageVariantUpdateSchema = v.pipe(
   ),
   v.check(
     (doc) =>
-      !doc.template || doc.template.revision <= (doc.template.id === "everyday-boutique" ? 5 : 3),
+      !doc.template ||
+      doc.template.revision <=
+        (doc.template.id === "everyday-boutique"
+          ? 5
+          : doc.template.id === "farm-and-market"
+            ? 4
+            : 3),
     "Unsupported template revision",
   ),
   v.check(
